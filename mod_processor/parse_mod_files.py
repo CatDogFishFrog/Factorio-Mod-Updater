@@ -1,33 +1,35 @@
 import json
 import os
 import re
+import zipfile
 from typing import List, Optional
-from concurrent.futures import ThreadPoolExecutor, as_completed
 
 from exceptions.exceptions import ModProcessingError
 from models.game_mod import GameMod, Release
-from utils.file_hasher import FileHasher
 from utils.singleton_console import ConsoleSingleton
 
 console = ConsoleSingleton()
 
+
 class ModFileRecognizer:
+    """Identifies and processes mod files in the Factorio directory."""
+
     STANDARD_MODS = {"base", "elevated-rails", "quality", "space-age"}
 
     @staticmethod
     def parse_mod_list_json(mods_dir_path: str, ignore_mods: Optional[List[str]] = None) -> List[GameMod]:
         """
-        Reads and parses the 'mod-list.json' file, excluding ignored mods, and returns a list of GameMod instances.
+        Reads 'mod-list.json' and returns a list of GameMods, excluding ignored mods.
 
         Args:
             mods_dir_path (str): Path to the directory containing 'mod-list.json'.
-            ignore_mods (Optional[List[str]]): List of mods to ignore. Defaults to None.
+            ignore_mods (Optional[List[str]]): List of mod names to ignore.
 
         Returns:
-            List[GameMod]: A list of GameMod instances without ignored mods.
+            List[GameMod]: List of GameMod instances.
 
         Raises:
-            ValueError: If 'mod-list.json' does not exist or is improperly formatted.
+            ValueError: If 'mod-list.json' does not exist or has an invalid format.
         """
         if ignore_mods is None:
             ignore_mods = []
@@ -51,19 +53,19 @@ class ModFileRecognizer:
     @staticmethod
     def find_mod_files(mod_name: str, mods_dir_path: str) -> List[str]:
         """
-        Finds all files in the mods directory that match the pattern '{mod_name}_<version>.zip'.
+        Finds all zip archives for a mod matching the pattern '{mod_name}_{version}.zip'.
 
         Args:
-            mod_name (str): Name of the mod to search for.
+            mod_name (str): The name of the mod.
             mods_dir_path (str): Path to the directory containing mod files.
 
         Returns:
-            List[str]: List of file paths matching the mod name pattern.
+            List[str]: List of absolute paths to the found files.
 
         Raises:
             ModProcessingError: If the directory does not exist.
         """
-        pattern = re.compile(rf"{mod_name}_\d+\.\d+\.\d+\.zip")
+        pattern = re.compile(rf"{re.escape(mod_name)}_\d+\.\d+\.\d+\.zip")
         try:
             return [
                 os.path.join(mods_dir_path, f)
@@ -73,62 +75,87 @@ class ModFileRecognizer:
             raise ModProcessingError(f"Directory {mods_dir_path} does not exist.")
 
     @staticmethod
-    def process_mod_file(mod: GameMod, mods_dir_path: str) -> GameMod:
+    def _read_version_from_zip(zip_path: str) -> str:
         """
-        Processes a GameMod instance to locate its files, extract version info, and calculate SHA-1 hashes.
+        Reads the mod version from info.json inside the zip archive using zipfile.
 
         Args:
-            mod (GameMod): An instance of GameMod to process.
-            mods_dir_path (str): Path to the directory containing mod files.
+            zip_path (str): Path to the mod's zip archive.
 
         Returns:
-            GameMod: Updated GameMod instance with associated file data and SHA-1 hashes.
+            str: Version string (e.g., '1.2.3').
 
         Raises:
-            ModProcessingError: If there is an error in processing file hashes.
+            ModProcessingError: If info.json is not found or has an invalid format.
+        """
+        try:
+            with zipfile.ZipFile(zip_path) as zf:
+                info_files = [n for n in zf.namelist() if n.endswith("info.json")]
+                if not info_files:
+                    raise ModProcessingError(f"info.json not found inside {zip_path}")
+                data = json.loads(zf.read(info_files[0]))
+                return data["version"]
+        except (zipfile.BadZipFile, KeyError, json.JSONDecodeError) as e:
+            raise ModProcessingError(f"Failed to read info.json from {zip_path}: {e}")
+
+    @staticmethod
+    def process_mod_file(mod: GameMod, mods_dir_path: str) -> GameMod:
+        """
+        Processes a GameMod instance by finding its zip files and reading versions from info.json.
+
+        Args:
+            mod (GameMod): The GameMod instance to process.
+            mods_dir_path (str): Path to the mods directory.
+
+        Returns:
+            GameMod: The updated GameMod instance with release information.
         """
         mod_zip_files = ModFileRecognizer.find_mod_files(mod.name, mods_dir_path)
 
-        for mod_file_path in mod_zip_files:
-            mod_file_name = os.path.basename(mod_file_path)
-            mod_version = re.search(rf"{mod.name}_(\d+\.\d+\.\d+)\.zip", mod_file_name).group(1)
-            mod_sha1 = FileHasher.calculate_sha1(mod_file_path)
-            release = Release(
-                file_name=mod_file_name,
-                sha1=mod_sha1,
-                version=mod_version
+        if not mod_zip_files:
+            console.warning(
+                f"No .zip files found for mod '{mod.name}'. "
+                f"It is listed in mod-list.json but has no corresponding archive."
             )
-            mod.add_release(release)
+            return mod
+
+        for mod_file_path in mod_zip_files:
+            try:
+                mod_file_name = os.path.basename(mod_file_path)
+                mod_version = ModFileRecognizer._read_version_from_zip(mod_file_path)
+                release = Release(
+                    file_name=mod_file_name,
+                    version=mod_version
+                )
+                mod.add_release(release)
+            except ModProcessingError as e:
+                console.error(f"Error processing file '{mod_file_path}': {e}")
 
         return mod
 
     @staticmethod
     def process_mod_files(mods: List[GameMod], mods_dir_path: str) -> List[GameMod]:
         """
-        Processes multiple GameMod instances using multithreading, finding and hashing their associated files.
+        Processes a list of GameMods, reading versions from their zip archives.
 
         Args:
-            mods (List[GameMod]): List of GameMod instances to process.
-            mods_dir_path (str): Path to the directory containing mod files.
+            mods (List[GameMod]): List of GameMod instances.
+            mods_dir_path (str): Path to the mods directory.
 
         Returns:
-            List[GameMod]: Updated list of GameMod instances with additional file information.
+            List[GameMod]: The updated list of GameMods.
 
         Raises:
-            ValueError: If there is an error during concurrent processing of mod files.
+            ValueError: On critical processing error.
         """
         try:
-            with ThreadPoolExecutor() as executor:
-                future_to_mod = {executor.submit(ModFileRecognizer.process_mod_file, mod, mods_dir_path): mod for mod in mods}
-
-                for future in as_completed(future_to_mod):
-                    mod = future_to_mod[future]
-                    try:
-                        future.result()  # Raise any exceptions occurred during processing
-                    except ModProcessingError as e:
-                        console.error(f"Error processing mod '{mod.name}': {e}")
-                    except Exception as e:
-                        console.error(f"Unexpected error with mod '{mod.name}': {e}")
+            for mod in mods:
+                try:
+                    ModFileRecognizer.process_mod_file(mod, mods_dir_path)
+                except ModProcessingError as e:
+                    console.error(f"Error processing mod '{mod.name}': {e}")
+                except Exception as e:
+                    console.error(f"Unexpected error with mod '{mod.name}': {e}")
         except Exception as e:
             raise ValueError("A critical error occurred during mod processing.") from e
 
@@ -137,22 +164,22 @@ class ModFileRecognizer:
 
 def get_mods_list(mods_dir_path: str, ignore_mods: Optional[List[str]] = None) -> List[GameMod]:
     """
-    Retrieves the list of mods with additional file and SHA-1 hash information.
+    Retrieves the list of installed mods and populates them with version info from zip archives.
 
     Args:
-        mods_dir_path (str): Path to the directory containing 'mod-list.json' and mod archives.
-        ignore_mods (Optional[List[str]]): List of mods to ignore. Defaults to None.
+        mods_dir_path (str): Path to the mods directory.
+        ignore_mods (Optional[List[str]]): List of mod names to ignore.
 
     Returns:
-        List[GameMod]: List of GameMod instances with file and hash data added.
+        List[GameMod]: List of GameMod instances.
 
     Raises:
-        ValueError: If parsing the mod list fails or a critical error occurs.
+        ValueError: If parsing mod-list.json fails or a critical error occurs.
     """
     try:
         console.info("Reading mod list from mod-list.json...")
         mods = ModFileRecognizer.parse_mod_list_json(mods_dir_path, ignore_mods)
-        console.info("Processing mods to add file and hash data...")
+        console.info("Reading mod versions from zip archives...")
         return ModFileRecognizer.process_mod_files(mods, mods_dir_path)
     except ValueError as e:
         console.error("Error while retrieving mods list.")

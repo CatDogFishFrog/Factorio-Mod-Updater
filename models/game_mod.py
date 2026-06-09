@@ -2,6 +2,7 @@ from typing import List, Optional
 from dataclasses import dataclass, field
 from datetime import datetime
 from utils.date_parser import parse_datetime
+from utils.version_comparator import parse_version
 
 from models.changelog import ChangelogEntry
 
@@ -103,15 +104,15 @@ class GameMod:
 
     def get_latest_release(self) -> Optional[Release]:
         """
-        Returns the release with the latest release date (if available).
+        Returns the release with the latest version.
 
         Returns:
-            Optional[Release]: The latest release based on release date.
+            Optional[Release]: The latest release based on Semantic Versioning.
         """
         if not self.releases:
             return None
-        # Sort releases by release date, descending
-        latest_release = max(self.releases, key=lambda r: r.released_at or datetime.min)
+        # Sort releases by version, descending
+        latest_release = max(self.releases, key=lambda r: parse_version(r.version))
         return latest_release
 
     def find_release_by_sha1(self, sha1: str) -> Optional[Release]:

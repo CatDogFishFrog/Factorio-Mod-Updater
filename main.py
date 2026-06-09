@@ -1,6 +1,7 @@
 import os
 from typing import List
 import configparser
+from cli.cli_args import parse_cli_args
 from mod_processor import parse_mod_files
 from models.game_mod import GameMod
 from web_api.factorio_web_api import FactorioAPIClient
@@ -20,7 +21,7 @@ DEFAULT_SETTINGS = {
 }
 
 
-def load_settings(file_path: str) -> configparser.ConfigParser:
+def load_settings(file_path: str, skip_prompt: bool = False) -> configparser.ConfigParser:
     """
     Load settings from a .ini file. If the file does not exist, creates it with default settings.
 
@@ -33,7 +34,8 @@ def load_settings(file_path: str) -> configparser.ConfigParser:
             config.read_dict(DEFAULT_SETTINGS)
             config.write(configfile)
         console.warning(f"Settings file created at {os.path.abspath(file_path)} with default values. Please verify.")
-        wait_for_user_confirmation("If you want to modify the settings file, edit it and press 'N' to continue.")
+        if not skip_prompt:
+            wait_for_user_confirmation("If you want to modify the settings file, edit it and press Enter to continue.")
     else:
         config.read(file_path)
     return config
@@ -77,20 +79,23 @@ def start_download(mods: List[GameMod], ignore_list: List[str], downloader: ModD
 
 def wait_for_user_confirmation(prompt: str):
     """
-    Pauses execution until the user presses 'N' to proceed, allowing for optional file adjustments.
+    Pauses execution until the user presses Enter to proceed, allowing for optional file adjustments.
     """
     console.info(prompt)
-    while input().strip().lower() != 'n':
-        pass #wait for user confirmation
+    input() #wait for user confirmation
 
 
 def main():
+    # Parse CLI arguments
+    args = parse_cli_args()
+
     # Load settings and initialize components
-    config = load_settings(SETTINGS_FILE_PATH)
+    config = load_settings(SETTINGS_FILE_PATH, skip_prompt=args.yes)
     log_level = config.get("Logging", "level", fallback="INFO")
     console.set_log_level(log_level)
 
-    mods_folder_path = config.get("Paths", "mods", fallback=DEFAULT_SETTINGS['Paths']['mods'])
+    # Use CLI arg for mods path if provided, otherwise settings.ini
+    mods_folder_path = args.mods_path or config.get("Paths", "mods", fallback=DEFAULT_SETTINGS['Paths']['mods'])
     if not os.path.exists(mods_folder_path):
         console.error(f"Mods directory does not exist: {os.path.abspath(mods_folder_path)}")
         return
@@ -98,7 +103,7 @@ def main():
                                        fallback=DEFAULT_SETTINGS['IgnoreList']['ignore_list_file_path'])
 
     # Instantiate essential classes
-    downloader = ModDownloadManager(download_dir=mods_folder_path)
+    downloader = ModDownloadManager(download_dir=mods_folder_path, no_backup=args.no_bcp)
     api_client = FactorioAPIClient()
     synchronizer = ModSynchronizer(api_client=api_client)
 
@@ -119,8 +124,10 @@ def main():
     console.info(f"Found {len(available_updates)} mods with available updates.")
 
     # Allow user to modify the ignore list if necessary
-    wait_for_user_confirmation("If you wish to update the ignore list, edit the file and press 'N' to continue.")
-    ignore_list = load_ignore_list(ignore_list_file_path)
+    if not args.yes:
+        wait_for_user_confirmation("If you wish to update the ignore list, edit the file and press Enter to continue.")
+        ignore_list = load_ignore_list(ignore_list_file_path)
+        
     # Start the download process
     start_download(available_updates, ignore_list, downloader)
 

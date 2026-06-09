@@ -1,14 +1,18 @@
+import threading
+
 from rich.console import Console
 from typing import Optional
 
 
 class SingletonMeta(type):
-    """A thread-safe implementation of Singleton pattern."""
+    """Thread-safe Singleton metaclass."""
     _instance: Optional['ConsoleSingleton'] = None
+    _lock: threading.Lock = threading.Lock()
 
     def __call__(cls, *args, **kwargs) -> 'ConsoleSingleton':
-        if cls._instance is None:
-            cls._instance = super().__call__(*args, **kwargs)
+        with cls._lock:
+            if cls._instance is None:
+                cls._instance = super().__call__(*args, **kwargs)
         return cls._instance
 
 

@@ -1,5 +1,7 @@
 import os
 import random
+import re
+import shutil
 import requests
 from requests.exceptions import HTTPError, ConnectionError, Timeout
 from concurrent.futures import ThreadPoolExecutor, as_completed
@@ -153,9 +155,54 @@ class ModDownloadManager:
     Manages the download process for multiple mods concurrently, with logging and error handling.
     """
 
-    def __init__(self, download_dir: str = "temp"):
+    def __init__(self, download_dir: str = "temp", no_backup: bool = False):
         self.download_dir = download_dir
         self.downloader = ModDownloader(download_dir)
+        self.no_backup = no_backup
+
+    def _handle_old_versions(self, mod_name: str, new_version: str):
+        """Moves or deletes old versions of the mod after a new one is successfully downloaded."""
+        pattern = re.compile(rf"{re.escape(mod_name)}_\d+\.\d+\.\d+\.zip")
+        old_files = [
+            f for f in os.listdir(self.download_dir) 
+            if pattern.match(f) and f != f"{mod_name}_{new_version}.zip"
+        ]
+
+        if not old_files:
+            return
+
+        if self.no_backup:
+            for f in old_files:
+                try:
+                    os.remove(os.path.join(self.download_dir, f))
+                    console.debug(f"Deleted old version: {f}")
+                except Exception as e:
+                    console.error(f"Failed to delete old version {f}: {e}")
+        else:
+            backup_dir = os.path.join(os.path.dirname(self.download_dir), "backup_old_mods")
+            os.makedirs(backup_dir, exist_ok=True)
+            for f in old_files:
+                src = os.path.join(self.download_dir, f)
+                dst = os.path.join(backup_dir, f)
+                try:
+                    shutil.move(src, dst)
+                    console.debug(f"Moved old version to backup: {f}")
+                except Exception as e:
+                    console.error(f"Failed to move old version {f} to backup: {e}")
+
+    @staticmethod
+    def _check_mirror_availability():
+        """Checks if the mirror is available before starting downloads."""
+        try:
+            resp = requests.head("https://mods-storage.re146.dev/", timeout=5)
+            if resp.status_code >= 500:
+                console.warning("Mirror mods-storage.re146.dev returned server error. Downloads may fail.")
+        except requests.exceptions.RequestException:
+            console.error(
+                "Mirror mods-storage.re146.dev is unreachable. "
+                "Check your internet connection or try again later."
+            )
+            raise DownloadError("Mirror is not available.")
 
     def download_latest_release(self, game_mod: GameMod):
         """
@@ -184,6 +231,9 @@ class ModDownloadManager:
             raise DownloadError(f"SHA-1 hash does not match for {game_mod.name}.")
 
         console.success(f"{game_mod.name} v{latest_release.version} downloaded and verified successfully.")
+        
+        self._handle_old_versions(game_mod.name, latest_release.version)
+        
         return file_path
 
     def download_latest_releases(self, game_mods: List[GameMod], ignore_list: List[str] = None):
@@ -196,6 +246,11 @@ class ModDownloadManager:
         """
         ignore_set = set(ignore_list or [])
         mods_to_download = [mod for mod in game_mods if mod.name not in ignore_set]
+
+        if not mods_to_download:
+            return
+
+        self._check_mirror_availability()
 
         console.info(f"Starting download for {len(mods_to_download)} mods.")
 
@@ -234,4 +289,7 @@ class ModDownloadManager:
             raise DownloadError(f"SHA-1 hash mismatch for {game_mod.name} v{release.version}")
 
         console.success(f"{game_mod.name} v{release.version} downloaded and verified successfully.")
+        
+        self._handle_old_versions(game_mod.name, release.version)
+        
         return file_path
