@@ -14,6 +14,7 @@ __pycache__/
 build/
 develop-eggs/
 dist/
+output/
 downloads/
 eggs/
 .eggs/
@@ -169,3 +170,6 @@ cython_debug/
 settings.ini
 ignore_mods.txt
 /.idea
+/doc-html
+/test_mods
+/logs
